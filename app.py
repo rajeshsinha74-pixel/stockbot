@@ -293,8 +293,13 @@ def show_investment(symbols):
         st.warning("Data nahi mila: " + ", ".join(failed))
     if rows:
         st.write("Investment ke liye sabse zyada score wale (watchlist mein se):")
-        st.dataframe(pd.DataFrame(rows).sort_values("Score %", ascending=False).head(5),
-                     hide_index=True)
+        complete = [r for r in rows if int(r["Data"].split("/")[0]) >= 8]
+        if complete:
+            st.dataframe(pd.DataFrame(complete).sort_values("Score %", ascending=False).head(5),
+                         hide_index=True)
+        skipped = [r["Share"] for r in rows if r not in complete]
+        if skipped:
+            st.warning("Adhoora data, ranking mein shamil nahi: " + ", ".join(skipped))
         st.caption("Bank/Finance ke niyam alag hain; NPA aur capital check nahi hote.")
 
 
