@@ -20,6 +20,12 @@ WATCHLIST = [
     "LT", "HINDUNILVR", "AXISBANK", "KOTAKBANK", "MARUTI", "SUNPHARMA", "TITAN",
     "ASIANPAINT", "NTPC", "TATASTEEL", "WIPRO", "BAJFINANCE",
 ]
+# Banks and finance companies get their own rules (add more symbols here)
+FINANCIALS = {
+    "HDFCBANK", "ICICIBANK", "SBIN", "AXISBANK", "KOTAKBANK", "BAJFINANCE", "BAJAJFINSV",
+    "INDUSINDBK", "BANKBARODA", "PNB", "CANBK", "IDFCFIRSTB", "FEDERALBNK", "AUBANK",
+    "SHRIRAMFIN", "CHOLAFIN", "MUTHOOTFIN",
+}
 REWARD_RISK = 2.0      # intraday target = 2 x risk
 ATR_MULTIPLE = 1.5     # intraday stop-loss distance limit
 IPO_COLUMNS = ["Name", "QIB (x)", "Total (x)", "GMP %", "IPO P/E", "Peer P/E",
@@ -61,6 +67,14 @@ def from_statements(stock, price):
     # Skip P/E if the company reports in another currency (e.g. USD)
     if eps and eps > 0 and price / eps < 500:
         out["trailingPE"] = price / eps
+    assets, shares = item(balance, "Total Assets"), item(balance, "Ordinary Shares Number")
+    old_profit = item(income, "Net Income", 1)
+    if profit is not None and assets and assets > 0:
+        out["returnOnAssets"] = profit / assets
+    if profit is not None and old_profit and old_profit > 0:
+        out["earningsGrowth"] = profit / old_profit - 1
+    if equity and equity > 0 and shares and 0.05 < price * shares / equity < 100:
+        out["priceToBook"] = price * shares / equity
     return out
 
 
@@ -97,12 +111,20 @@ def rsi(close, period=14):
     return 100 - 100 / (1 + gain / loss)
 
 
-def fundamental_checks(info):
+def fundamental_checks(info, financial=False):
     """Each rule: True = pass, False = fail, None = no data."""
     def check(key, rule):
         value = info.get(key)
         return None if value is None else bool(rule(value))
 
+    if financial:
+        return {
+            "Return on equity > 12%": check("returnOnEquity", lambda v: v > 0.12),
+            "Return on assets > 1%": check("returnOnAssets", lambda v: v > 0.01),
+            "Profit growth > 10%": check("earningsGrowth", lambda v: v > 0.10),
+            "P/E 0 se 25 ke beech": check("trailingPE", lambda v: 0 < v <= 25),
+            "Price/Book 0 se 3 ke beech": check("priceToBook", lambda v: 0 < v <= 3),
+        }
     return {
         "Return on equity > 15%": check("returnOnEquity", lambda v: v > 0.15),
         "Profit margin > 10%": check("profitMargins", lambda v: v > 0.10),
@@ -128,12 +150,13 @@ def technical_checks(close):
 
 def rate(symbol):
     prices, info = load_daily(symbol)
-    fundamental = fundamental_checks(info)
+    fundamental = fundamental_checks(info, symbol in FINANCIALS)
     technical = technical_checks(prices["Close"].dropna())
     every = list(fundamental.values()) + list(technical.values())
     known = [v for v in every if v is not None]
     return {
         "Share": symbol,
+        "Type": "Bank/Finance" if symbol in FINANCIALS else "Company",
         "Price": round(float(prices["Close"].dropna().iloc[-1]), 2),
         "Score %": round(100 * sum(known) / len(known)) if known else 0,
         "Fundamental": f"{sum(v is True for v in fundamental.values())}/5",
@@ -272,7 +295,7 @@ def show_investment(symbols):
         st.write("Investment ke liye sabse zyada score wale (watchlist mein se):")
         st.dataframe(pd.DataFrame(rows).sort_values("Score %", ascending=False).head(5),
                      hide_index=True)
-        st.caption("Banks/finance companies par debt aur margin wale niyam theek nahi baithte.")
+        st.caption("Bank/Finance ke niyam alag hain; NPA aur capital check nahi hote.")
 
 
 def show_intraday(symbols):
