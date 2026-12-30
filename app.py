@@ -29,6 +29,41 @@ SKIP = {"ANALYSE", "ANALYZE", "ANALYSIS", "STOCK", "SHARE", "BATAO", "KA", "KI",
 
 
 # ---------------- DATA ----------------
+def from_statements(stock, price):
+    """Ratios from the latest annual statements. Missing figures are left out."""
+    def table(name):
+        try:
+            frame = getattr(stock, name)
+            return frame[sorted(frame.columns, reverse=True)]
+        except Exception:
+            return pd.DataFrame()
+
+    def item(frame, row, year=0):
+        if row not in frame.index or frame.shape[1] <= year:
+            return None
+        value = frame.loc[row].iloc[year]
+        return None if pd.isna(value) else float(value)
+
+    income, balance = table("income_stmt"), table("balance_sheet")
+    profit = item(income, "Net Income")
+    revenue, before = item(income, "Total Revenue"), item(income, "Total Revenue", 1)
+    equity, debt = item(balance, "Stockholders Equity"), item(balance, "Total Debt")
+    eps = item(income, "Diluted EPS")
+    out = {}
+    if profit is not None and equity and equity > 0:
+        out["returnOnEquity"] = profit / equity
+    if profit is not None and revenue and revenue > 0:
+        out["profitMargins"] = profit / revenue
+    if debt is not None and equity and equity > 0:
+        out["debtToEquity"] = 100 * debt / equity
+    if revenue is not None and before and before > 0:
+        out["revenueGrowth"] = revenue / before - 1
+    # Skip P/E if the company reports in another currency (e.g. USD)
+    if eps and eps > 0 and price / eps < 500:
+        out["trailingPE"] = price / eps
+    return out
+
+
 @st.cache_data(ttl=900)
 def load_daily(symbol):
     stock = yf.Ticker(symbol + ".NS")
@@ -36,9 +71,13 @@ def load_daily(symbol):
     if prices.empty:
         raise ValueError("data nahi mila")
     try:
-        info = stock.info or {}
+        info = dict(stock.info or {})
     except Exception:
         info = {}
+    # Yahoo often blocks "info" on cloud servers: work it out from the statements
+    for key, value in from_statements(stock, float(prices["Close"].dropna().iloc[-1])).items():
+        if info.get(key) is None:
+            info[key] = value
     return prices, info
 
 
@@ -210,6 +249,8 @@ def show_investment(symbols):
                 st.warning(f"{symbol}: {error}")
                 continue
             st.subheader(f"{symbol}: {row['Score %']}% (data {row['Data']})")
+            if all(v is None for v in fundamental.values()):
+                st.warning("Fundamental data nahi mila. Yeh score sirf technical hai.")
             for title, checks in (("Fundamental", fundamental), ("Technical", technical)):
                 marks = {True: "✅", False: "❌", None: "➖ data nahi:"}
                 st.markdown(f"**{title}**\n\n" +
