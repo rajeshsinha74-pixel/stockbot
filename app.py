@@ -387,7 +387,25 @@ def ipo_score(row):
     return sum(p or 0 for p, _ in ipo_parts(row).values())
 
 
-def show_ipo():
+def ipo_advice(row):
+    """Verdict from the score, and a listing gain estimate taken from GMP only."""
+    filled = sum(p is not None for p, _ in ipo_parts(row).values())
+    score = ipo_score(row)
+    if filled < 4:
+        verdict = "⚪ Jaankari kam hai, abhi keh nahi sakte"
+    elif score >= 70:
+        verdict = "🟢 Hamare niyamon par: invest ke layak"
+    elif score >= 45:
+        verdict = "🟡 Hamare niyamon par: soch-samajh kar"
+    else:
+        verdict = "🔴 Hamare niyamon par: layak nahi"
+    gmp = pd.to_numeric(row.get("GMP %"), errors="coerce")
+    gain = ("GMP bharein, tabhi andaaza milega" if pd.isna(gmp) else
+            f"lagbhag {gmp:.0f}% (sirf GMP se, pakka nahi; nuksaan bhi ho sakta hai)")
+    return verdict, gain
+
+
+def show_ipo_manual():
     st.write("Ek IPO ki jaankari bharein aur button dabayein. Jo pata na ho, khaali chhod dein.")
     saved = st.session_state.setdefault("ipos", {})
     with st.form("ipo_form", clear_on_submit=True):
@@ -427,6 +445,8 @@ def show_ipo():
         parts = ipo_parts(row)
         blank = [k for k, (p, _) in parts.items() if p is None]
         st.subheader(f"{row['Name']}: {score}/100 ({verdict})")
+        advice, gain = ipo_advice(row)
+        st.markdown(f"**{advice}**\n\n**Listing gain andaaza:** {gain}")
         st.markdown("\n".join(
             f"- {k}: " + ("data nahi (0)" if p is None else str(p)) + f" / {top}"
             for k, (p, top) in parts.items()))
@@ -437,6 +457,66 @@ def show_ipo():
     if st.button("Bhari hui list saaf karein"):
         saved.clear()
         st.rerun()
+
+
+# IPO data: haath se jama kiya hua, apne aap update NAHI hota.
+# Peer P/E = RHP wali jaisi companies ka beech wala (median) P/E.
+IPO_DATA_DATE = "31-12-2026"
+IPO_DATA = [
+    {"Name": "Shriram Food Industry", "QIB (x)": 23.03, "Total (x)": 12.51, "GMP %": 0.0,
+     "IPO P/E": 14.81, "Peer P/E": 11.47, "Profit growth %": -24.3, "OFS %": 19.7,
+     "listing": "2027-01-04", "actual": None,
+     "note": "Profit ke do saal alag aadhar (standalone / consolidated) par hain."},
+    {"Name": "Transline Technologies", "QIB (x)": 1.64, "Total (x)": 12.20, "GMP %": 0.7,
+     "IPO P/E": 33.8, "Peer P/E": None, "Profit growth %": 45.4, "OFS %": 100.0,
+     "listing": "2027-01-04", "actual": None,
+     "note": "Poora issue OFS hai. Peer P/E (16 se 495) tulna layak nahi, isliye nahi gina. "
+             "April-June 2026 mein company ko ghata hua."},
+    {"Name": "Oswal Cables", "QIB (x)": 1.44, "Total (x)": 5.89, "GMP %": 0.9,
+     "IPO P/E": 69.25, "Peer P/E": 38.56, "Profit growth %": -2.8, "OFS %": 31.0,
+     "listing": "2027-01-04", "actual": None,
+     "note": "April-September 2026 ka profit pichhle poore saal se zyada tha; "
+             "score mein yeh nahi gina gaya."},
+    {"Name": "Anjali Labtech", "QIB (x)": 226.58, "Total (x)": 103.27, "GMP %": 46.38,
+     "IPO P/E": 40.25, "Peer P/E": 24.5, "Profit growth %": 36.9, "OFS %": 15.9,
+     "listing": "2026-12-28", "actual": 49.8, "note": ""},
+]
+
+
+def find_ipo(text):
+    wanted = "".join(re.findall(r"[a-z0-9]", text.lower()))
+    if len(wanted) < 3:
+        return []
+    return [r for r in IPO_DATA
+            if wanted in "".join(re.findall(r"[a-z0-9]", r["Name"].lower()))]
+
+
+def show_ipo():
+    name = st.text_input("IPO ka naam likhiye", placeholder="jaise Oswal", key="ipo_name")
+    st.caption(f"List mein ({IPO_DATA_DATE} tak): " + ", ".join(r["Name"] for r in IPO_DATA))
+    if name:
+        found = find_ipo(name)
+        if not found:
+            st.warning("Yeh IPO list mein nahi hai. Neeche khud jaankari bhar sakte hain.")
+        for row in found:
+            advice, gain = ipo_advice(row)
+            listing = pd.Timestamp(row["listing"]).date()
+            listed = pd.Timestamp.now(tz="Asia/Kolkata").date() >= listing
+            st.subheader(f"{row['Name']}: {ipo_score(row)}/100")
+            st.markdown(f"**{advice}**")
+            if row["actual"] is not None:
+                st.markdown(f"**Asli listing gain: {row['actual']}%** ({listing:%d-%m-%Y} "
+                            "ko list hua). Ab IPO mein apply nahi kar sakte.")
+            elif listed:
+                st.info(f"Listing date {listing:%d-%m-%Y} thi. Asli price broker app mein dekhein.")
+            else:
+                st.markdown(f"**Listing gain andaaza:** {gain}")
+                st.caption(f"GMP {IPO_DATA_DATE} ka hai. Listing {listing:%d-%m-%Y} ko; "
+                           "tab tak badal sakta hai. Bidding band ho chuki hai.")
+            if row["note"]:
+                st.caption(row["note"])
+    if st.toggle("Khud jaankari bharein (naye IPO ke liye)"):
+        show_ipo_manual()
 
 
 # ---------------- CHAT ----------------
