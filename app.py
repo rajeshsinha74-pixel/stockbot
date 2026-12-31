@@ -25,6 +25,7 @@ NIFTY50 = [
     "SBILIFE", "SHRIRAMFIN", "SBIN", "SUNPHARMA", "TCS", "TATACONSUM", "TMPV", "TATASTEEL",
     "TECHM", "TITAN", "TRENT", "ULTRACEMCO",
 ]
+NAMES = {'ADANIENT': 'Adani Enterprises', 'ADANIPORTS': 'Adani Ports', 'APOLLOHOSP': 'Apollo Hospitals', 'ASIANPAINT': 'Asian Paints', 'AXISBANK': 'Axis Bank', 'BAJAJ-AUTO': 'Bajaj Auto', 'BAJFINANCE': 'Bajaj Finance', 'BAJAJFINSV': 'Bajaj Finserv', 'BEL': 'Bharat Electronics', 'BHARTIARTL': 'Bharti Airtel', 'BSE': 'BSE Ltd', 'CIPLA': 'Cipla', 'COALINDIA': 'Coal India', 'DRREDDY': "Dr. Reddy's Laboratories", 'EICHERMOT': 'Eicher Motors', 'ETERNAL': 'Eternal (Zomato)', 'GRASIM': 'Grasim Industries', 'HCLTECH': 'HCL Technologies', 'HDFCBANK': 'HDFC Bank', 'HDFCLIFE': 'HDFC Life', 'HINDALCO': 'Hindalco', 'HINDUNILVR': 'Hindustan Unilever', 'ICICIBANK': 'ICICI Bank', 'INDIGO': 'InterGlobe Aviation (IndiGo)', 'INFY': 'Infosys', 'ITC': 'ITC', 'JIOFIN': 'Jio Financial', 'JSWSTEEL': 'JSW Steel', 'KOTAKBANK': 'Kotak Mahindra Bank', 'LT': 'Larsen & Toubro', 'M&M': 'Mahindra & Mahindra', 'MARUTI': 'Maruti Suzuki', 'MAXHEALTH': 'Max Healthcare', 'NESTLEIND': 'Nestle India', 'NTPC': 'NTPC', 'ONGC': 'ONGC', 'POWERGRID': 'Power Grid', 'RELIANCE': 'Reliance Industries', 'SBILIFE': 'SBI Life', 'SHRIRAMFIN': 'Shriram Finance', 'SBIN': 'State Bank of India', 'SUNPHARMA': 'Sun Pharma', 'TCS': 'Tata Consultancy Services', 'TATACONSUM': 'Tata Consumer', 'TMPV': 'Tata Motors Passenger Vehicles', 'TATASTEEL': 'Tata Steel', 'TECHM': 'Tech Mahindra', 'TITAN': 'Titan', 'TRENT': 'Trent', 'ULTRACEMCO': 'UltraTech Cement'}
 # Intraday ke liye chhoti list (poori list bahut slow hogi)
 WATCHLIST = [
     "RELIANCE", "TCS", "HDFCBANK", "ICICIBANK", "INFY", "SBIN", "BHARTIARTL", "ITC",
@@ -687,6 +688,67 @@ def symbols_in(text):
             "BEST", "KAUN", "SA", "SE", "LIYE", "K", "AAJ", "IPO"}]
 
 
+@st.cache_data(ttl=3600)
+def latest_quarter(symbol):
+    """Latest quarter's profit against the same quarter a year ago, or None."""
+    try:
+        frame = yf.Ticker(symbol + ".NS").quarterly_income_stmt
+        profit = frame.loc["Net Income"].dropna().sort_index(ascending=False)
+        end = profit.index[0]
+        for date, old in profit.iloc[1:].items():
+            if 350 <= (end - date).days <= 380 and old > 0:
+                return end.date(), (profit.iloc[0] / old - 1) * 100
+    except Exception:
+        pass
+    return None
+
+
+@st.cache_data(ttl=3600)
+def recent_news(symbol):
+    try:
+        items = yf.Ticker(symbol + ".NS").news or []
+    except Exception:
+        return []
+    found = []
+    for item in items:
+        content = item.get("content") or item
+        link = (content.get("canonicalUrl") or {}).get("url") or content.get("link")
+        title = content.get("title")
+        if title and str(link).startswith("https://"):
+            found.append((title.replace("[", "(").replace("]", ")"), link,
+                          str(content.get("pubDate") or "")[:10]))
+    return found[:3]
+
+
+def share_details(symbol):
+    """Plain-language summary of one share: price, reasons, latest quarter, news."""
+    row, fundamental, technical, prices = rate(symbol)
+    close = prices["Close"].dropna()
+    values = actual_values(load_daily(symbol)[1], close)
+    year = close.tail(250)
+    st.markdown(f"**Price:** {close.iloc[-1]:,.2f} &nbsp; **52-week (close):** "
+                f"{year.min():,.2f} se {year.max():,.2f} &nbsp; "
+                f"**1 saal:** {(close.iloc[-1] / year.iloc[0] - 1) * 100:+.1f}%")
+    checks = {**fundamental, **technical}
+    for title, wanted in (("Achhi baatein", True), ("Kamzor baatein", False)):
+        lines = [f"- {k} (abhi: {values[k]})" for k, v in checks.items() if v is wanted]
+        if lines:
+            st.markdown(f"**{title}**\n\n" + "\n".join(lines))
+    quarter = latest_quarter(symbol)
+    if quarter is None:
+        st.info("Haal ke quarter ka profit data nahi mila. Company ka result khud dekhein.")
+    elif quarter[1] < 0:
+        st.warning(f"Savdhani: {quarter[0]:%d-%m-%Y} wale quarter mein profit pichhle saal se "
+                   f"{-quarter[1]:.0f}% kam. Score saalana data par hai.")
+    else:
+        st.success(f"{quarter[0]:%d-%m-%Y} wale quarter mein profit pichhle saal se "
+                   f"{quarter[1]:.0f}% zyada.")
+    news = recent_news(symbol)
+    if news:
+        st.markdown("**Haal ki khabrein**\n\n" +
+                    "\n".join(f"- [{t}]({u}) {d}" for t, u, d in news))
+
+
 def show_investment(symbols):
     if symbols:
         for symbol in symbols[:4]:
@@ -697,6 +759,8 @@ def show_investment(symbols):
                 continue
             dot = "🟢" if row["Score %"] >= 70 else "🟡" if row["Score %"] >= 45 else "🔴"
             st.subheader(f"{dot} {symbol}: {row['Score %']}% (data {row['Data']})")
+            st.markdown(f"**{NAMES.get(symbol, symbol)}**")
+            share_details(symbol)
             if all(v is None for v in fundamental.values()):
                 st.warning("Fundamental data nahi mila. Yeh score sirf technical hai.")
             values = actual_values(load_daily(symbol)[1], prices["Close"].dropna())
@@ -728,6 +792,11 @@ def show_investment(symbols):
         ranked = pd.DataFrame(complete).sort_values("Score %", ascending=False, kind="stable")
         st.write(f"Nifty 50 ke top 10 ({len(complete)} shares ka data poora tha):")
         st.dataframe(ranked.head(10), hide_index=True)
+        st.markdown("### Top 5 ki jaankari (study ke liye, khareedne ki salah nahi)")
+        for symbol in ranked["Share"].head(5):
+            label = f"{NAMES.get(symbol, symbol)} ({symbol})"
+            with st.expander(label):
+                share_details(symbol)
         with st.expander("Poori list dekhein"):
             st.dataframe(ranked, hide_index=True)
     skipped = [r["Share"] for r in rows if r not in complete]
