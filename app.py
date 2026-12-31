@@ -403,6 +403,119 @@ def show_backtest():
     st.caption("Sirf kuch hafton ka test hai. Fayda dikhe to bhi aage fayda hona pakka nahi.")
 
 
+# ---------------- INVESTMENT TEST ----------------
+@st.cache_data(ttl=21600)
+def load_long_close(symbol):
+    prices = yf.Ticker(symbol).history(period="5y")
+    if prices.empty:
+        raise ValueError("data nahi mila")
+    close = prices["Close"].dropna()
+    close.index = pd.DatetimeIndex(close.index.date)
+    return close
+
+
+def monthly_test(close, cost_percent):
+    """Each month hold, in equal parts, the shares passing all 4 technical rules.
+
+    Signal: last close of the month. Trade: next day's close (no peeking ahead).
+    Returns monthly returns of the rule and of simply holding every share equally.
+    """
+    signals = pd.DataFrame(False, index=close.index, columns=close.columns)
+    ready = pd.DataFrame(False, index=close.index, columns=close.columns)
+    for symbol in close.columns:
+        price = close[symbol].dropna()
+        ma50, ma200 = price.rolling(50).mean(), price.rolling(200).mean()
+        strength = rsi(price)
+        passed = (price > ma50) & (price > ma200) & (ma50 > ma200) & strength.between(40, 70)
+        signals.loc[price.index, symbol] = passed
+        ready.loc[price.index, symbol] = ma200.notna()
+
+    month = close.index.to_period("M")
+    ends = [i for i in range(len(close) - 1) if month[i] != month[i + 1]]
+    ends = [i for i in ends if ready.iloc[i].any()]
+    held = pd.Series(0.0, index=close.columns)
+    rows = []
+    for this, following in zip(ends, ends[1:]):
+        start, stop = this + 1, following + 1
+        usable = ready.iloc[this] & close.iloc[start].notna() & close.iloc[stop].notna()
+        picks = signals.iloc[this] & usable
+        weights = picks.astype(float) / picks.sum() if picks.any() else picks.astype(float)
+        cost = (weights - held).abs().sum() * cost_percent / 100
+        change = (close.iloc[stop] / close.iloc[start]).where(usable, 1.0)
+        growth = 1 + (weights * (change - 1)).sum()
+        held = weights * change / growth
+        rows.append({"Date": close.index[stop], "start": close.index[start],
+                     "Hamara niyam": growth * (1 - cost) - 1,
+                     "Sabhi 50 barabar": change[usable].mean() - 1,
+                     "shares": int(picks.sum())})
+    return pd.DataFrame(rows)
+
+
+def yearly(returns):
+    return ((1 + returns).prod() ** (12 / len(returns)) - 1) * 100
+
+
+def worst_fall(returns):
+    value = (1 + returns).cumprod()
+    return (value / value.cummax().clip(lower=1) - 1).min() * 100
+
+
+def show_investment_test():
+    st.write("Har mahine technical niyam 4/4 wale Nifty 50 shares rakhne par kya hota? "
+             "Fundamental niyam ismein **nahi** hain (purana data free mein nahi milta).")
+    cost = st.number_input("Khareedne ya bechne ka kharcha %", value=0.20, min_value=0.0,
+                           step=0.05, help="Andaaza. Capital gains tax ismein nahi hai.")
+    if not st.button("Investment test chalayein"):
+        return
+    data, failed = {}, []
+    progress = st.progress(0.0, text="5 saal ka data aa raha hai...")
+    for count, symbol in enumerate(NIFTY50, 1):
+        try:
+            data[symbol] = load_long_close(symbol + ".NS")
+        except Exception:
+            failed.append(symbol)
+        progress.progress(count / len(NIFTY50), text=f"{count}/{len(NIFTY50)}: {symbol}")
+    progress.empty()
+    if failed:
+        st.warning("Data nahi mila: " + ", ".join(failed))
+    if len(data) < 30:
+        st.error("Bahut kam shares ka data mila. Thodi der baad dobara chalayein.")
+        return
+    result = monthly_test(pd.DataFrame(data).sort_index(), cost)
+    if len(result) < 24:
+        st.error("Test ke liye data kam hai.")
+        return
+    names = ["Hamara niyam", "Sabhi 50 barabar"]
+    try:
+        index = load_long_close("^NSEI")
+        result["Nifty 50 index"] = (index.asof(pd.DatetimeIndex(result["Date"])).values /
+                                    index.asof(pd.DatetimeIndex(result["start"])).values - 1)
+        names.append("Nifty 50 index")
+    except Exception:
+        st.warning("Nifty index ka data nahi mila.")
+    half = len(result) // 2
+    table = {name: {
+        "Saalana return %": yearly(result[name]),
+        "Pehla aadha (saalana %)": yearly(result[name].iloc[:half]),
+        "Doosra aadha (saalana %)": yearly(result[name].iloc[half:]),
+        "Sabse badi girawat %": worst_fall(result[name]),
+        "Rs 1,00,000 ban gaye": 100000 * (1 + result[name]).prod(),
+    } for name in names}
+    st.caption(f"{result['start'].iloc[0]:%m-%Y} se {result['Date'].iloc[-1]:%m-%Y} tak. "
+               f"Har mahine average {result['shares'].mean():.0f} shares.")
+    st.dataframe(pd.DataFrame(table).round(1))
+    mine, plain = table["Hamara niyam"], table["Sabhi 50 barabar"]
+    halves = ("Pehla aadha (saalana %)", "Doosra aadha (saalana %)")
+    if all(mine[k] > plain[k] for k in halves):
+        st.success("Niyam dono hisson mein, sabhi 50 barabar rakhne se aage raha.")
+    else:
+        st.error("Niyam dono hisson mein aage nahi raha. Sirf ispar bharosa na karein.")
+    st.line_chart((1 + result.set_index("Date")[names]).cumprod() * 100000)
+    st.caption("Seema: aaj ki Nifty 50 list par test hai (jo company bahar ho gayi, woh ismein "
+               "nahi), isliye return asliyat se zyada dikhte hain. Index mein dividend nahi gina. "
+               "Sahi tulna 'Sabhi 50 barabar' se hai.")
+
+
 # ---------------- IPO ----------------
 def ipo_parts(row):
     """Points for each factor: (points or None if blank, maximum)."""
@@ -714,7 +827,11 @@ def main():
     with ipo:
         show_ipo()
     with test:
-        show_backtest()
+        kind = st.radio("Kaunsa test?", ["Investment", "Intraday"], horizontal=True)
+        if kind == "Investment":
+            show_investment_test()
+        else:
+            show_backtest()
     with chat:
         left, right = st.columns(2)
         left.button("💰 Top 10 Invest", key="b_invest", on_click=ask, args=("invest",),
