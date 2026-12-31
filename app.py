@@ -252,6 +252,26 @@ def intraday_plan(prices, now):
             "Reason": "Opening range breakout + VWAP. 3:10 tak exit karein."}
 
 
+def intraday_plan_v2(prices, now):
+    """Fewer, stricter trades: the old rule plus time, trend and volume filters."""
+    plan = intraday_plan(prices, now)
+    if plan["Signal"] not in ("BUY", "SELL (short)"):
+        return plan
+    finished = prices[prices.index + timedelta(minutes=5) <= now]
+    dates = finished.index.date
+    today, before = finished[dates == now.date()], finished[dates < now.date()]
+    last = today["Close"].iloc[-1]
+    side = 1 if plan["Signal"] == "BUY" else -1
+    reason = None
+    if now.time() > time(11, 30):
+        reason = "11:30 ke baad naya trade nahi"
+    elif before.empty or (last - before["Close"].iloc[-1]) * side <= 0:
+        reason = "Kal ke close ke hisaab se trend saath nahi"
+    elif today["Volume"].iloc[-1] < 1.5 * today["Volume"].iloc[:-1].mean():
+        reason = "Breakout par volume kam hai"
+    return {"Signal": "NO TRADE", "Reason": reason} if reason else plan
+
+
 # ---------------- BACKTEST ----------------
 @st.cache_data(ttl=3600)
 def load_history_5min(symbol):
@@ -261,7 +281,7 @@ def load_history_5min(symbol):
     return prices.tz_convert("Asia/Kolkata")
 
 
-def backtest(prices, cost_percent):
+def backtest(prices, cost_percent, rule=intraday_plan):
     """Replay the intraday rule, at most one trade per day.
 
     Buy/sell happens at the OPEN of the candle after the signal (what you could really get).
@@ -275,7 +295,7 @@ def backtest(prices, cost_percent):
         day = dates[i]
         if day in done or not time(9, 35) <= now.time() <= time(14, 45):
             continue
-        plan = intraday_plan(prices.iloc[max(0, i - 100):i + 1], now)
+        plan = rule(prices.iloc[max(0, i - 100):i + 1], now)
         if plan["Signal"] not in ("BUY", "SELL (short)") or dates[i + 1] != day:
             continue
         side = 1 if plan["Signal"] == "BUY" else -1
@@ -316,12 +336,14 @@ def show_backtest():
     if not st.button("Backtest chalayein"):
         return
     symbols = WATCHLIST if choice.startswith("Sabhi") else [choice]
-    trades, failed = [], []
+    trades, new_trades, failed = [], [], []
     progress = st.progress(0.0, text="Backtest chal raha hai...")
     for count, symbol in enumerate(symbols, 1):
         try:
-            found = backtest(load_history_5min(symbol), cost)
-            trades += [{"Share": symbol, **t} for t in found]
+            history = load_history_5min(symbol)
+            trades += [{"Share": symbol, **t} for t in backtest(history, cost)]
+            new_trades += [{"Share": symbol, **t}
+                           for t in backtest(history, cost, intraday_plan_v2)]
         except Exception:
             failed.append(symbol)
         progress.progress(count / len(symbols), text=f"{count}/{len(symbols)}: {symbol}")
@@ -330,6 +352,32 @@ def show_backtest():
         st.warning("Data nahi mila: " + ", ".join(failed))
     if not trades:
         st.write("Koi trade nahi mila.")
+        return
+    days = sorted({t["Date"] for t in trades})
+    middle = days[len(days) // 2]
+    compare = []
+    for label, found in (("Purana", trades), ("Naya", new_trades)):
+        money = [(t["Date"], t["Net %"] * amount / 100, t["Gross %"] * amount / 100,
+                  t["Net %"] > 0) for t in found]
+        compare.append({
+            "Niyam": label, "Trades": len(money),
+            "Jeet %": round(100 * sum(m[3] for m in money) / len(money)) if money else 0,
+            "Kharche se pehle": round(sum(m[2] for m in money)),
+            "Kharche ke baad": round(sum(m[1] for m in money)),
+            "Pehla aadha": round(sum(m[1] for m in money if m[0] < middle)),
+            "Doosra aadha": round(sum(m[1] for m in money if m[0] >= middle)),
+        })
+    st.subheader("Purana vs Naya (rupaye)")
+    st.dataframe(pd.DataFrame(compare).set_index("Niyam").T)
+    new = compare[1]
+    if new["Pehla aadha"] > 0 and new["Doosra aadha"] > 0:
+        st.info("Naya niyam dono hisson mein fayde mein raha. Ab paper trading karein.")
+    else:
+        st.error("Naya niyam dono hisson mein fayde mein nahi raha. Asli paisa na lagayein.")
+    st.write("Neeche ki jaankari **naye niyam** ki hai.")
+    trades = new_trades
+    if not trades:
+        st.write("Naye niyam mein koi trade nahi mila.")
         return
     table = pd.DataFrame(trades).sort_values("Date", kind="stable")
     net = (table["Net %"] * amount / 100).sum()
