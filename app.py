@@ -502,6 +502,11 @@ def show_investment_test():
         "Sabse badi girawat %": worst_fall(result[name]),
         "Rs 1,00,000 ban gaye": 100000 * (1 + result[name]).prod(),
     } for name in names}
+    if all(table["Hamara niyam"][k] > table["Sabhi 50 barabar"][k] for k in
+           ("Pehla aadha (saalana %)", "Doosra aadha (saalana %)")):
+        st.success("Seedhi baat: purane data par price wala niyam kaam aaya. Guarantee nahi hai.")
+    else:
+        st.error("Seedhi baat: price wala niyam kaam nahi aaya. Ise dekhkar kharidein-bechein nahi.")
     st.caption(f"{result['start'].iloc[0]:%m-%Y} se {result['Date'].iloc[-1]:%m-%Y} tak. "
                f"Har mahine average {result['shares'].mean():.0f} shares.")
     st.dataframe(pd.DataFrame(table).round(1))
@@ -749,6 +754,57 @@ def share_details(symbol):
                     "\n".join(f"- [{t}]({u}) {d}" for t, u, d in news))
 
 
+PLAIN = {
+    "Return on equity > 15%": "paise par kamai", "Return on equity > 12%": "paise par kamai",
+    "Return on assets > 1%": "sampatti par kamai", "Profit margin > 10%": "munafa margin",
+    "Debt/equity < 1": "karz", "Revenue growth > 10%": "bikri ki badhat",
+    "Profit growth > 10%": "munafe ki badhat", "P/E 0 se 30 ke beech": "share mehnga hona",
+    "P/E 0 se 25 ke beech": "share mehnga hona", "Price/Book 0 se 3 ke beech": "share mehnga hona",
+}
+
+
+def simple_answer(symbol):
+    """One colour and one line, from the company figures only (not price charts)."""
+    _, fundamental, _, _ = rate(symbol)
+    known = sum(v is not None for v in fundamental.values())
+    good = sum(v is True for v in fundamental.values())
+    weak = list(dict.fromkeys(PLAIN[k] for k, v in fundamental.items() if v is False))
+    reason = "Kamzor: " + ", ".join(weak) if weak else "Company ke sabhi jaanche gaye number achhe"
+    if known < 4:
+        return "⚪ Pata nahi", "Poora data nahi mila", good
+    if good <= 2:
+        return "🔴 Abhi door rahein", reason, good
+    if good == 3:
+        return "🟡 Ruko, aur jaanchein", reason, good
+    quarter = latest_quarter(symbol)
+    if quarter is None:
+        return "🟡 Ruko, aur jaanchein", "Haal ke quarter ka data nahi mila", good
+    if quarter[1] < 0:
+        return "🟡 Ruko, aur jaanchein", f"Haal ke quarter mein munafa {-quarter[1]:.0f}% gira", good
+    return "🟢 Study karne layak", reason, good
+
+
+def show_simple(symbols):
+    answers = []
+    for symbol in symbols:
+        colour, reason, good = simple_answer(symbol)
+        answers.append((colour, -good, NAMES.get(symbol, symbol), reason))
+    st.markdown("### Seedha jawab")
+    for colour in ("🟢 Study karne layak", "🟡 Ruko, aur jaanchein", "🔴 Abhi door rahein",
+                   "⚪ Pata nahi"):
+        group = sorted(a for a in answers if a[0] == colour)
+        if not group:
+            continue
+        lines = "\n".join(f"- **{name}**: {reason}" for _, _, name, reason in group)
+        if colour.startswith("🟢"):
+            st.success(f"**{colour} ({len(group)})**\n\n{lines}")
+        else:
+            with st.expander(f"{colour} ({len(group)})"):
+                st.markdown(lines)
+    st.caption("Yeh khareedne ya bechne ka order nahi hai. 🔴 wala share aapke paas ho to "
+               "sirf is wajah se na bechein, pehle company ke result dekhein.")
+
+
 def show_investment(symbols):
     if symbols:
         for symbol in symbols[:4]:
@@ -759,7 +815,8 @@ def show_investment(symbols):
                 continue
             dot = "🟢" if row["Score %"] >= 70 else "🟡" if row["Score %"] >= 45 else "🔴"
             st.subheader(f"{dot} {symbol}: {row['Score %']}% (data {row['Data']})")
-            st.markdown(f"**{NAMES.get(symbol, symbol)}**")
+            colour, reason, _ = simple_answer(symbol)
+            st.markdown(f"**{NAMES.get(symbol, symbol)}**\n\n### {colour}\n\n{reason}")
             share_details(symbol)
             if all(v is None for v in fundamental.values()):
                 st.warning("Fundamental data nahi mila. Yeh score sirf technical hai.")
@@ -787,6 +844,7 @@ def show_investment(symbols):
         st.warning("Data nahi mila (thodi der baad try karein): " + ", ".join(failed))
     if not rows:
         return
+    show_simple([r["Share"] for r in rows])
     complete = [r for r in rows if int(r["Data"].split("/")[0]) >= 8]
     if complete:
         ranked = pd.DataFrame(complete).sort_values("Score %", ascending=False, kind="stable")
@@ -903,7 +961,7 @@ def main():
             show_backtest()
     with chat:
         left, right = st.columns(2)
-        left.button("💰 Top 10 Invest", key="b_invest", on_click=ask, args=("invest",),
+        left.button("💰 Kaunsa share dekhein", key="b_invest", on_click=ask, args=("invest",),
                     use_container_width=True)
         right.button("⚡ Intraday", key="b_intraday", on_click=ask, args=("intraday",),
                      use_container_width=True)
