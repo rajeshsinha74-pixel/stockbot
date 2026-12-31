@@ -15,23 +15,34 @@ import streamlit as st
 import yfinance as yf
 
 # ---------------- SETTINGS (change as you like) ----------------
+# Nifty 50 (30 Sep 2026 se: BSE aaya, Wipro nikla). Har 6 mahine mein list badalti hai.
+NIFTY50 = [
+    "ADANIENT", "ADANIPORTS", "APOLLOHOSP", "ASIANPAINT", "AXISBANK", "BAJAJ-AUTO",
+    "BAJFINANCE", "BAJAJFINSV", "BEL", "BHARTIARTL", "BSE", "CIPLA", "COALINDIA", "DRREDDY",
+    "EICHERMOT", "ETERNAL", "GRASIM", "HCLTECH", "HDFCBANK", "HDFCLIFE", "HINDALCO",
+    "HINDUNILVR", "ICICIBANK", "INDIGO", "INFY", "ITC", "JIOFIN", "JSWSTEEL", "KOTAKBANK",
+    "LT", "M&M", "MARUTI", "MAXHEALTH", "NESTLEIND", "NTPC", "ONGC", "POWERGRID", "RELIANCE",
+    "SBILIFE", "SHRIRAMFIN", "SBIN", "SUNPHARMA", "TCS", "TATACONSUM", "TMPV", "TATASTEEL",
+    "TECHM", "TITAN", "TRENT", "ULTRACEMCO",
+]
+# Intraday ke liye chhoti list (poori list bahut slow hogi)
 WATCHLIST = [
     "RELIANCE", "TCS", "HDFCBANK", "ICICIBANK", "INFY", "SBIN", "BHARTIARTL", "ITC",
     "LT", "HINDUNILVR", "AXISBANK", "KOTAKBANK", "MARUTI", "SUNPHARMA", "TITAN",
-    "ASIANPAINT", "NTPC", "TATASTEEL", "WIPRO", "BAJFINANCE",
+    "ASIANPAINT", "NTPC", "TATASTEEL", "BAJFINANCE", "M&M",
 ]
 # Banks and finance companies get their own rules (add more symbols here)
 FINANCIALS = {
     "HDFCBANK", "ICICIBANK", "SBIN", "AXISBANK", "KOTAKBANK", "BAJFINANCE", "BAJAJFINSV",
     "INDUSINDBK", "BANKBARODA", "PNB", "CANBK", "IDFCFIRSTB", "FEDERALBNK", "AUBANK",
-    "SHRIRAMFIN", "CHOLAFIN", "MUTHOOTFIN",
+    "SHRIRAMFIN", "CHOLAFIN", "MUTHOOTFIN", "JIOFIN",
 }
 REWARD_RISK = 2.0      # intraday target = 2 x risk
 ATR_MULTIPLE = 1.5     # intraday stop-loss distance limit
 IPO_COLUMNS = ["Name", "QIB (x)", "Total (x)", "GMP %", "IPO P/E", "Peer P/E",
                "Profit growth %", "OFS %"]
 SKIP = {"ANALYSE", "ANALYZE", "ANALYSIS", "STOCK", "SHARE", "BATAO", "KA", "KI", "KE",
-        "KARO", "DIKHAO", "OF", "FOR", "THE", "ME", "AUR", "HAI"}
+        "KARO", "DIKHAO", "NIFTY", "NIFTY50", "OF", "FOR", "THE", "ME", "AUR", "HAI"}
 
 
 # ---------------- DATA ----------------
@@ -148,6 +159,36 @@ def technical_checks(close):
     }
 
 
+def actual_values(info, close):
+    """The real number behind each rule, as text."""
+    def show(key, scale=1.0, unit=""):
+        value = info.get(key)
+        return None if value is None else f"{value * scale:,.2f}{unit}"
+
+    last = close.iloc[-1]
+    ma50 = close.rolling(50).mean().iloc[-1]
+    ma200 = close.rolling(200).mean().iloc[-1]
+    strength = rsi(close).iloc[-1]
+    roe = show("returnOnEquity", 100, "%")
+    price_earning = show("trailingPE")
+    return {
+        "Return on equity > 15%": roe,
+        "Return on equity > 12%": roe,
+        "Return on assets > 1%": show("returnOnAssets", 100, "%"),
+        "Profit margin > 10%": show("profitMargins", 100, "%"),
+        "Profit growth > 10%": show("earningsGrowth", 100, "%"),
+        "Revenue growth > 10%": show("revenueGrowth", 100, "%"),
+        "Debt/equity < 1": show("debtToEquity", 0.01),
+        "P/E 0 se 30 ke beech": price_earning,
+        "P/E 0 se 25 ke beech": price_earning,
+        "Price/Book 0 se 3 ke beech": show("priceToBook"),
+        "Price > 50-day average": f"price {last:,.2f}, average {ma50:,.2f}",
+        "Price > 200-day average": f"price {last:,.2f}, average {ma200:,.2f}",
+        "50-day > 200-day average": f"50-day {ma50:,.2f}, 200-day {ma200:,.2f}",
+        "RSI 40 se 70 ke beech": f"RSI {strength:,.1f}",
+    }
+
+
 def rate(symbol):
     prices, info = load_daily(symbol)
     fundamental = fundamental_checks(info, symbol in FINANCIALS)
@@ -211,49 +252,191 @@ def intraday_plan(prices, now):
             "Reason": "Opening range breakout + VWAP. 3:10 tak exit karein."}
 
 
+# ---------------- BACKTEST ----------------
+@st.cache_data(ttl=3600)
+def load_history_5min(symbol):
+    prices = yf.Ticker(symbol + ".NS").history(period="60d", interval="5m")
+    if prices.empty:
+        raise ValueError("data nahi mila")
+    return prices.tz_convert("Asia/Kolkata")
+
+
+def backtest(prices, cost_percent):
+    """Replay the intraday rule, at most one trade per day.
+
+    Buy/sell happens at the OPEN of the candle after the signal (what you could really get).
+    If stop-loss and target are in the same candle, stop-loss is assumed to hit first.
+    Whatever is still open is closed at 3:10.
+    """
+    trades, done, dates = [], set(), prices.index.date
+    for i in range(len(prices) - 1):
+        stamp = prices.index[i]
+        now = stamp + timedelta(minutes=5)
+        day = dates[i]
+        if day in done or not time(9, 35) <= now.time() <= time(14, 45):
+            continue
+        plan = intraday_plan(prices.iloc[max(0, i - 100):i + 1], now)
+        if plan["Signal"] not in ("BUY", "SELL (short)") or dates[i + 1] != day:
+            continue
+        side = 1 if plan["Signal"] == "BUY" else -1
+        stop, target = plan["Stop-loss"], plan["Exit (target)"]
+        entry = float(prices["Open"].iloc[i + 1])
+        if (entry - stop) * side <= 0 or (target - entry) * side <= 0:
+            continue
+        done.add(day)
+        later = prices.iloc[i + 1:]
+        later = later[(later.index.date == day) & (later.index.time < time(15, 10))]
+        price, result = float(later["Close"].iloc[-1]), "Time exit"
+        for _, candle in later.iterrows():
+            worst = candle["Low"] if side == 1 else candle["High"]
+            best = candle["High"] if side == 1 else candle["Low"]
+            if (worst - stop) * side <= 0:
+                # a gap through the stop fills at the open, which is worse
+                price = min(stop, candle["Open"]) if side == 1 else max(stop, candle["Open"])
+                result = "Stop-loss"
+                break
+            if (best - target) * side >= 0:
+                price, result = target, "Target"
+                break
+        gross = (price - entry) * side / entry * 100
+        trades.append({"Date": day, "Side": plan["Signal"], "Entry": round(entry, 2),
+                       "Exit": round(float(price), 2), "Result": result,
+                       "Gross %": gross, "Net %": gross - cost_percent})
+    return trades
+
+
+def show_backtest():
+    st.write("Intraday niyam ko pichhle lagbhag 60 din par chala kar dekhein. Order nahi lagta.")
+    choice = st.selectbox("Share", ["Sabhi 20 shares"] + WATCHLIST)
+    amount = st.number_input("Har trade mein kitne rupaye", value=10000, min_value=1000,
+                             step=1000)
+    cost = st.number_input("Har trade ka kharcha % (brokerage + tax + price ka farak)",
+                           value=0.10, min_value=0.0, step=0.05,
+                           help="Andaaza hai. Apne broker ke hisaab se badlein.")
+    if not st.button("Backtest chalayein"):
+        return
+    symbols = WATCHLIST if choice.startswith("Sabhi") else [choice]
+    trades, failed = [], []
+    progress = st.progress(0.0, text="Backtest chal raha hai...")
+    for count, symbol in enumerate(symbols, 1):
+        try:
+            found = backtest(load_history_5min(symbol), cost)
+            trades += [{"Share": symbol, **t} for t in found]
+        except Exception:
+            failed.append(symbol)
+        progress.progress(count / len(symbols), text=f"{count}/{len(symbols)}: {symbol}")
+    progress.empty()
+    if failed:
+        st.warning("Data nahi mila: " + ", ".join(failed))
+    if not trades:
+        st.write("Koi trade nahi mila.")
+        return
+    table = pd.DataFrame(trades).sort_values("Date", kind="stable")
+    net = (table["Net %"] * amount / 100).sum()
+    gross = (table["Gross %"] * amount / 100).sum()
+    wins = (table["Net %"] > 0).mean() * 100
+    total = table.groupby("Date")["Net %"].sum().mul(amount / 100).cumsum()
+    fall = (total - total.cummax().clip(lower=0)).min()
+
+    if net > 0:
+        st.success(f"Is samay mein kharche ke baad fayda: Rs {net:,.0f}")
+    else:
+        st.error(f"Is samay mein kharche ke baad nuksaan: Rs {-net:,.0f}")
+    first, second = st.columns(2)
+    first.metric("Kul trades", len(table))
+    second.metric("Jeetne wale trades", f"{wins:.0f}%")
+    first.metric("Kharche se pehle", f"Rs {gross:,.0f}")
+    second.metric("Sabse badi girawat", f"Rs {-fall:,.0f}")
+    st.caption(f"{table['Date'].min()} se {table['Date'].max()} tak. Din ke hisaab se kul "
+               "fayda/nuksaan:")
+    st.line_chart(total.rename("Rupaye"))
+    with st.expander("Har trade dekhein"):
+        st.dataframe(table.round(2), hide_index=True)
+    st.caption("Sirf kuch hafton ka test hai. Fayda dikhe to bhi aage fayda hona pakka nahi.")
+
+
 # ---------------- IPO ----------------
-def ipo_score(row):
-    """Score out of 100. A blank field gets 0 points."""
+def ipo_parts(row):
+    """Points for each factor: (points or None if blank, maximum)."""
     def value(name):
         number = pd.to_numeric(row.get(name), errors="coerce")
         return None if pd.isna(number) else float(number)
 
     def points(number, levels):
         if number is None:
-            return 0
+            return None
         return next((score for limit, score in levels if number >= limit), 0)
 
-    score = points(value("QIB (x)"), [(50, 30), (10, 20), (2, 10)])
-    score += points(value("Total (x)"), [(20, 15), (5, 10), (1, 5)])
-    score += points(value("GMP %"), [(30, 20), (10, 12), (0.01, 5)])
-    score += points(value("Profit growth %"), [(20, 10), (0.01, 5)])
     price, peer = value("IPO P/E"), value("Peer P/E")
+    valuation = None
     if price and peer and price > 0 and peer > 0:
-        score += 20 if price <= peer else 10 if price <= 1.25 * peer else 0
+        valuation = 20 if price <= peer else 10 if price <= 1.25 * peer else 0
     sale = value("OFS %")
-    if sale is not None and sale <= 50:
-        score += 5
-    return score
+    return {
+        "QIB demand": (points(value("QIB (x)"), [(50, 30), (10, 20), (2, 10)]), 30),
+        "Total subscription": (points(value("Total (x)"), [(20, 15), (5, 10), (1, 5)]), 15),
+        "GMP": (points(value("GMP %"), [(30, 20), (10, 12), (0.01, 5)]), 20),
+        "Valuation (P/E)": (valuation, 20),
+        "Profit growth": (points(value("Profit growth %"), [(20, 10), (0.01, 5)]), 10),
+        "OFS hissa": (None if sale is None else 5 if sale <= 50 else 0, 5),
+    }
+
+
+def ipo_score(row):
+    """Score out of 100. A blank field gets 0 points."""
+    return sum(p or 0 for p, _ in ipo_parts(row).values())
 
 
 def show_ipo():
-    st.write("IPO ki jaankari NSE/BSE aur prospectus (RHP) se bharein. "
-             "Subscription aakhri din ka daalein. GMP unofficial hota hai.")
-    upload = st.file_uploader("Pehle save ki hui IPO list (CSV)", type="csv")
-    start = pd.read_csv(upload) if upload else pd.DataFrame(columns=IPO_COLUMNS)
-    start = start.reindex(columns=IPO_COLUMNS)
-    types = {c: "float" for c in IPO_COLUMNS[1:]}
-    table = st.data_editor(start.astype(types), num_rows="dynamic", key="ipo")
-    table = table.dropna(subset=["Name"])
-    if table.empty:
+    st.write("Ek IPO ki jaankari bharein aur button dabayein. Jo pata na ho, khaali chhod dein.")
+    saved = st.session_state.setdefault("ipos", {})
+    with st.form("ipo_form", clear_on_submit=True):
+        name = st.text_input("IPO ka naam")
+        entry = {
+            "QIB (x)": st.number_input("QIB subscription (kitne guna)", value=None, min_value=0.0,
+                                       help="NSE/BSE par IPO ke aakhri din ka data"),
+            "Total (x)": st.number_input("Total subscription (kitne guna)", value=None,
+                                         min_value=0.0),
+            "GMP %": st.number_input("GMP % (price band ke upar kitna)", value=None,
+                                     help="GMP 20 rupaye aur price 100 ho to 20. Yeh unofficial hai."),
+            "IPO P/E": st.number_input("IPO ka P/E", value=None, help="Prospectus (RHP) mein"),
+            "Peer P/E": st.number_input("Jaisi companies ka average P/E", value=None),
+            "Profit growth %": st.number_input("Profit growth % (pichhla saal)", value=None),
+            "OFS %": st.number_input("OFS hissa % (purane holders bech rahe)", value=None,
+                                     min_value=0.0, max_value=100.0),
+        }
+        if st.form_submit_button("IPO jodein"):
+            if name.strip():
+                saved[name.strip()] = entry
+            else:
+                st.error("IPO ka naam likhein")
+    with st.expander("Pehle save ki hui list kholein"):
+        upload = st.file_uploader("CSV file", type="csv")
+    rows = {}
+    if upload:
+        for old in pd.read_csv(upload).reindex(columns=IPO_COLUMNS).to_dict("records"):
+            if isinstance(old["Name"], str):
+                rows[old["Name"]] = old
+    rows.update({n: {"Name": n, **e} for n, e in saved.items()})
+    if not rows:
         return
-    result = table.copy()
-    result["Score"] = [ipo_score(row) for _, row in table.iterrows()]
-    result["Listing gain"] = ["Strong" if s >= 70 else "Average" if s >= 45 else "Weak"
-                              for s in result["Score"]]
-    result = result.sort_values("Score", ascending=False)
-    st.dataframe(result[["Name", "Score", "Listing gain"]], hide_index=True)
-    st.download_button("List save karein", table.to_csv(index=False), "ipo_list.csv")
+    ranked = sorted(rows.values(), key=ipo_score, reverse=True)
+    for row in ranked:
+        score = ipo_score(row)
+        verdict = "Strong" if score >= 70 else "Average" if score >= 45 else "Weak"
+        parts = ipo_parts(row)
+        blank = [k for k, (p, _) in parts.items() if p is None]
+        st.subheader(f"{row['Name']}: {score}/100 ({verdict})")
+        st.markdown("\n".join(
+            f"- {k}: " + ("data nahi (0)" if p is None else str(p)) + f" / {top}"
+            for k, (p, top) in parts.items()))
+        if blank:
+            st.caption("Khaali jaankari ko 0 point mile hain, isliye score kam dikh sakta hai.")
+    st.download_button("List save karein", pd.DataFrame(ranked).to_csv(index=False),
+                       "ipo_list.csv")
+    if st.button("Bhari hui list saaf karein"):
+        saved.clear()
+        st.rerun()
 
 
 # ---------------- CHAT ----------------
@@ -271,36 +454,46 @@ def show_investment(symbols):
             except Exception as error:
                 st.warning(f"{symbol}: {error}")
                 continue
-            st.subheader(f"{symbol}: {row['Score %']}% (data {row['Data']})")
+            dot = "🟢" if row["Score %"] >= 70 else "🟡" if row["Score %"] >= 45 else "🔴"
+            st.subheader(f"{dot} {symbol}: {row['Score %']}% (data {row['Data']})")
             if all(v is None for v in fundamental.values()):
                 st.warning("Fundamental data nahi mila. Yeh score sirf technical hai.")
+            values = actual_values(load_daily(symbol)[1], prices["Close"].dropna())
             for title, checks in (("Fundamental", fundamental), ("Technical", technical)):
                 marks = {True: "✅", False: "❌", None: "➖ data nahi:"}
                 st.markdown(f"**{title}**\n\n" +
-                            "\n".join(f"- {marks[v]} {k}" for k, v in checks.items()))
+                            "\n".join(
+                                f"- {marks[v]} {k}" + ("" if v is None else f" (abhi: {values[k]})")
+                                for k, v in checks.items()))
             close = prices["Close"]
             st.line_chart(pd.DataFrame({"Price": close, "50-day": close.rolling(50).mean(),
                                         "200-day": close.rolling(200).mean()}).tail(250))
         return
     rows, failed = [], []
-    with st.spinner("Watchlist check ho rahi hai..."):
-        for symbol in WATCHLIST:
-            try:
-                rows.append(rate(symbol)[0])
-            except Exception:
-                failed.append(symbol)
+    progress = st.progress(0.0, text="Nifty 50 check ho raha hai (pehli baar 2-4 minute)")
+    for count, symbol in enumerate(NIFTY50, 1):
+        try:
+            rows.append(rate(symbol)[0])
+        except Exception:
+            failed.append(symbol)
+        progress.progress(count / len(NIFTY50), text=f"{count}/{len(NIFTY50)}: {symbol}")
+    progress.empty()
     if failed:
-        st.warning("Data nahi mila: " + ", ".join(failed))
-    if rows:
-        st.write("Investment ke liye sabse zyada score wale (watchlist mein se):")
-        complete = [r for r in rows if int(r["Data"].split("/")[0]) >= 8]
-        if complete:
-            st.dataframe(pd.DataFrame(complete).sort_values("Score %", ascending=False).head(5),
-                         hide_index=True)
-        skipped = [r["Share"] for r in rows if r not in complete]
-        if skipped:
-            st.warning("Adhoora data, ranking mein shamil nahi: " + ", ".join(skipped))
-        st.caption("Bank/Finance ke niyam alag hain; NPA aur capital check nahi hote.")
+        st.warning("Data nahi mila (thodi der baad try karein): " + ", ".join(failed))
+    if not rows:
+        return
+    complete = [r for r in rows if int(r["Data"].split("/")[0]) >= 8]
+    if complete:
+        ranked = pd.DataFrame(complete).sort_values("Score %", ascending=False, kind="stable")
+        st.write(f"Nifty 50 ke top 10 ({len(complete)} shares ka data poora tha):")
+        st.dataframe(ranked.head(10), hide_index=True)
+        with st.expander("Poori list dekhein"):
+            st.dataframe(ranked, hide_index=True)
+    skipped = [r["Share"] for r in rows if r not in complete]
+    if skipped:
+        st.warning("Adhoora data, ranking mein shamil nahi: " + ", ".join(skipped))
+    st.caption("Kisi share ka naam likhein to asli numbers dikhenge. Bank/Finance ke niyam "
+               "alag hain; insurance companies (HDFCLIFE, SBILIFE) par yeh niyam theek nahi baithte.")
 
 
 def show_intraday(symbols):
@@ -355,18 +548,53 @@ def logged_in():
     return False
 
 
+STYLE = """
+<style>
+.hero {background: linear-gradient(135deg, #4f46e5, #db2777 55%, #f59e0b); color: #fff;
+       padding: 22px 18px; border-radius: 20px; text-align: center; margin-bottom: 14px;}
+.hero h1 {color: #fff; font-size: 2rem; margin: 0; padding: 0;}
+.hero p {color: #fff; margin: 6px 0 0; font-weight: 600;}
+div.stButton > button, div.stFormSubmitButton > button, div.stDownloadButton > button {
+       border: 0; border-radius: 14px; min-height: 3.2rem; font-weight: 700; color: #fff;
+       background: linear-gradient(135deg, #4f46e5, #7c3aed);}
+div.stButton > button:hover, div.stFormSubmitButton > button:hover,
+div.stDownloadButton > button:hover {color: #fff; filter: brightness(1.12);}
+div.stButton > button p {font-size: 1.05rem;}
+.st-key-b_invest button {background: linear-gradient(135deg, #047857, #0d9488) !important;}
+.st-key-b_intraday button {background: linear-gradient(135deg, #c2410c, #db2777) !important;}
+button[data-baseweb="tab"], button[data-testid="stTab"] {font-size: 1.1rem; font-weight: 700;}
+</style>
+"""
+HERO = """
+<div class="hero"><h1>📈 RS BOT</h1>
+<p>Investment &bull; Intraday &bull; IPO</p></div>
+"""
+
+
+def ask(question):
+    st.session_state["question"] = question
+
+
 def main():
-    st.set_page_config(page_title="India Stock Bot", page_icon="📈")
-    st.title("India Stock Bot")
+    st.set_page_config(page_title="RS BOT", page_icon="📈")
+    st.markdown(STYLE + HERO, unsafe_allow_html=True)
     st.caption("Sirf padhai aur research ke liye. Yeh SEBI-registered salah nahi hai.")
     if not logged_in():
         return
     st.warning("Free data late ho sakta hai. Intraday entry/exit par asli paisa na lagayein.")
-    chat, ipo = st.tabs(["Chat", "IPO"])
+    chat, ipo, test = st.tabs(["💬 Chat", "🚀 IPO", "🧪 Backtest"])
     with ipo:
         show_ipo()
+    with test:
+        show_backtest()
     with chat:
-        question = st.text_input("Sawal likhiye", placeholder="invest / intraday / TCS")
+        left, right = st.columns(2)
+        left.button("💰 Top 10 Invest", key="b_invest", on_click=ask, args=("invest",),
+                    use_container_width=True)
+        right.button("⚡ Intraday", key="b_intraday", on_click=ask, args=("intraday",),
+                     use_container_width=True)
+        question = st.text_input("🔍 Ya share ka naam likhiye", key="question",
+                                 placeholder="jaise TCS, SBIN, ITC")
         if question:
             reply(question)
 
