@@ -975,6 +975,9 @@ def main():
         else:
             show_backtest()
     with chat:
+        if st.session_state.get("question"):
+            st.button("🏠 Home (wapas)", key="b_home", on_click=ask, args=("",),
+                      use_container_width=True)
         left, right = st.columns(2)
         left.button("💰 Kaunsa share dekhein", key="b_invest", on_click=ask, args=("invest",),
                     use_container_width=True)
