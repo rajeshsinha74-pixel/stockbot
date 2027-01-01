@@ -375,6 +375,21 @@ def show_backtest():
         st.info("Naya niyam dono hisson mein fayde mein raha. Ab paper trading karein.")
     else:
         st.error("Naya niyam dono hisson mein fayde mein nahi raha. Asli paisa na lagayein.")
+    sides = []
+    for label, found in (("Purana", trades), ("Naya", new_trades)):
+        for side, title in (("BUY", "BUY"), ("SELL (short)", "SHORT")):
+            chosen = [t for t in found if t["Side"] == side]
+            count = len(chosen)
+            before = sum(t["Gross %"] for t in chosen) * amount / 100
+            after = sum(t["Net %"] for t in chosen) * amount / 100
+            sides.append({
+                "Niyam": label, "Taraf": title, "Trades": count,
+                "Jeet %": round(100 * sum(t["Net %"] > 0 for t in chosen) / count) if count else 0,
+                "Kharche se pehle": round(before), "Kharche ke baad": round(after),
+                "Har trade (pehle)": round(before / count, 2) if count else 0,
+            })
+    st.subheader("BUY vs SHORT (rupaye)")
+    st.dataframe(pd.DataFrame(sides), hide_index=True)
     st.write("Neeche ki jaankari **naye niyam** ki hai.")
     trades = new_trades
     if not trades:
